@@ -1,0 +1,68 @@
+Walk-forward Ridge on the development period (vault starts 2024-01-01):
+  fold 2016: train 2011-01-01 -> 2015-12-16 (103,519 rows) | test 2016-01-01 -> 2016-12-30 (24,572 rows)
+  fold 2017: train 2012-01-01 -> 2016-12-16 (111,528 rows) | test 2017-01-02 -> 2017-12-29 (24,800 rows)
+  fold 2018: train 2013-01-01 -> 2017-12-14 (116,958 rows) | test 2018-01-01 -> 2018-12-31 (24,595 rows)
+  fold 2019: train 2014-01-01 -> 2018-12-14 (120,645 rows) | test 2019-01-01 -> 2019-12-31 (24,291 rows)
+  fold 2020: train 2015-01-01 -> 2019-12-16 (121,727 rows) | test 2020-01-01 -> 2020-12-31 (25,100 rows)
+  fold 2021: train 2016-01-01 -> 2020-12-16 (122,358 rows) | test 2021-01-01 -> 2021-12-31 (24,796 rows)
+  fold 2022: train 2017-01-01 -> 2021-12-17 (122,582 rows) | test 2022-01-03 -> 2022-12-30 (24,792 rows)
+  fold 2023: train 2018-01-01 -> 2022-12-16 (122,574 rows) | test 2023-01-02 -> 2023-12-21 (24,000 rows)
+
+Ridge coefficients (last fold). Positive = higher rank -> higher future return:
+f_ret_5d             -0.0319
+f_beta_60d           -0.0189
+f_ret_1d             -0.0119
+f_log_turnover_20d   -0.0117
+f_ret_126d           -0.0115
+f_ret_63d            -0.0107
+f_ret_21d            -0.0099
+f_vol_20d            -0.0090
+f_amihud_20d         -0.0078
+f_overnight_5d       -0.0062
+f_park_vol_20d       -0.0060
+f_volume_surge       -0.0038
+f_mom_12_1            0.0155
+f_intraday_5d         0.0215
+f_dist_52w_high       0.0347
+
+=== Development period 2016-01-01 -> 2023-12-21, cost 15 bps one way ===
+signal               ridge              momentum_only              reversal_only             
+portfolio              raw beta-neutral           raw beta-neutral           raw beta-neutral
+mean_IC             0.0318       0.0318        0.0261       0.0261        0.0079       0.0079
+mean_RankIC         0.0504       0.0504        0.0285       0.0285        0.0193       0.0193
+RankICIR            0.2491       0.2491        0.1423       0.1423        0.1171       0.1171
+t_stat              4.8223       4.8223        2.8206       2.8206        2.1151       2.1151
+pct_days_IC_pos     0.5959       0.5959        0.5599       0.5599        0.5477       0.5477
+ann_ret_gross      -0.0075       0.0516        0.0922       0.0687       -0.0659      -0.0353
+sharpe_gross       -0.0294       0.3759        0.3237       0.3152       -0.2871      -0.1921
+ann_ret_net        -0.1712      -0.0902        0.0471       0.0114       -0.3310      -0.2847
+sharpe_net         -0.6686      -0.6561        0.1651       0.0522       -1.4423      -1.5497
+max_dd_net         -1.6134      -0.9663       -1.0607      -0.9155       -2.6729      -2.3315
+turnover_per_rebal  2.1649       1.8755        0.5939       0.7547        3.5109       3.3027
+avg_exante_beta    -1.0860       0.0000       -0.1071       0.0000        0.0196      -0.0000
+realized_beta      -0.4408       0.0899       -0.1466       0.0274        0.1482      -0.0081
+breakeven_cost_bps -0.6899       5.4607       30.8164      18.0521       -3.7246      -2.1183
+
+Mean Rank IC by year:
+       ridge  momentum_only  reversal_only
+year                                      
+2016  0.0359         0.0183         0.0055
+2017  0.0612         0.0261         0.0376
+2018  0.0903         0.0459         0.0179
+2019  0.0554         0.0523        -0.0046
+2020  0.0546         0.0200         0.0390
+2021  0.0450         0.0174        -0.0083
+2022  0.0138         0.0029         0.0500
+2023  0.0468         0.0461         0.0168
+
+Net Sharpe at different one-way costs (bps):
+cost_bps                        0     5     10    15    20    30
+portfolio                                                       
+momentum_only | beta-neutral  0.32  0.23  0.14  0.05 -0.04 -0.21
+momentum_only | raw           0.32  0.27  0.22  0.17  0.11  0.01
+reversal_only | beta-neutral -0.19 -0.65 -1.10 -1.55 -2.00 -2.90
+reversal_only | raw          -0.29 -0.67 -1.06 -1.44 -1.83 -2.60
+ridge | beta-neutral          0.38  0.03 -0.31 -0.66 -1.00 -1.68
+ridge | raw                  -0.03 -0.24 -0.46 -0.67 -0.88 -1.31
+
+Charts saved in C:\Users\HP\Documents\CP\grad-boost-fin\outputs

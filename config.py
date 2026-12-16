@@ -170,6 +170,36 @@ BETA_WINDOW = 60             # days used to estimate each stock's beta to NIFTY
 MIN_HISTORY_DAYS = 252       # a stock needs 1 year of history before we use it
 MIN_MEDIAN_TURNOVER = 10e7   # ₹10 crore median daily traded value (1 crore = 1e7)
 
-# Walk-forward validation (step 3)
-TRAIN_YEARS = 4              # train on the previous 4 years
-FIRST_TEST_YEAR = 2018       # first out-of-sample year
+# ----------------------------------------------------------------------------
+# Validation: walk-forward folds, purge, embargo, and the locked "vault"
+# ----------------------------------------------------------------------------
+# THE VAULT. Everything from VAULT_START onward is the final test period.
+# No script in Parts 1 and 2 may look at returns in it: no tuning, no peeking
+# at IC, no "let me just check". It is opened ONCE, in Part 3, after every
+# choice (features, models, regimes, costs, optimizer settings) is frozen.
+# Every decision made while looking at a period quietly fits to that period;
+# the vault is the only period that stays honest.
+VAULT_START = "2024-01-01"
+
+# Development folds: one test year at a time, 2016 ... 2023.
+TRAIN_YEARS = 5              # train on the previous 5 years (rolling window)
+FIRST_TEST_YEAR = 2016       # first out-of-sample year
+LAST_DEV_YEAR = 2023         # last fold before the vault
+
+# Purge: the label on day t uses prices up to t+HORIZON, so the last HORIZON
+# training days have labels that overlap the test period. We drop them.
+# Embargo: an EXTRA gap after the purge. Features like 5-day and 20-day
+# returns overlap from one day to the next, so days right before the test
+# period look very similar to the first test days. A few days of gap keeps
+# that similarity from flattering the test score.
+EMBARGO_DAYS = 5
+
+# ----------------------------------------------------------------------------
+# Rough trading cost for Part 1 (the full Indian cost model comes in Part 3)
+# ----------------------------------------------------------------------------
+# Cost charged per rupee traded, one way, in basis points (1 bp = 0.01%).
+# 15 bps is a rough all-in guess for liquid NSE large caps: STT, exchange
+# fees, stamp duty, brokerage, plus a little slippage. We also show results
+# at other cost levels so you can see how sensitive the strategy is.
+ROUGH_COST_BPS = 15
+COST_GRID_BPS = [0, 5, 10, 15, 20, 30]

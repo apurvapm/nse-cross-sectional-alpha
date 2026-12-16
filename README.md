@@ -201,63 +201,70 @@ while `fwd_ret` doesn't.
 
 ## Step 3: First model and honest evaluation (`step3_baseline_ridge.py`)
 
-### 3a. Walk-forward with purging
+Step 3 now uses two shared modules that every later model also uses:
+
+- `validation.py`: walk-forward folds, purge, embargo, and the **vault**.
+- `backtest.py`: IC metrics, deciles, and the long-short backtest with
+  beta neutrality, turnover and rough costs.
+
+### 3a. Walk-forward with purge, embargo and a locked vault
 
 ```
-Test 2018: train 2014-01-01 ... 2017-12-22   (purged last 5 days)  -> predict 2018
-Test 2019: train 2015-01-01 ... 2018-12-21                         -> predict 2019
+fold 2016: train 2011-01-01 ... 2015-12-16  | gap 10 days |  test 2016
+fold 2017: train 2012-01-01 ... 2016-12-16  | gap 10 days |  test 2017
 ...
+fold 2023: train 2018-01-01 ... 2022-12-16  | gap 10 days |  test 2023
+VAULT 2024-01-01 onward: never touched until the final run in Part 3
 ```
 
-We never test on a date the model trained on, and we retrain yearly, as a
-real desk would. **Purging**: a label on 28 Dec 2017 uses prices from
-early Jan 2018, which belongs to the test year. So we drop the last 5 training
-days. (In K-fold CV, Step 4, you'll also need an **embargo** after the test
-block. In walk-forward the test is always last, so purging is enough.)
+- **Purge** (5 days): a label on 28 Dec uses prices from early January,
+  which belongs to the test year, so those training days go.
+- **Embargo** (5 more days): features like 5-day and 20-day returns overlap
+  from day to day, so the last training days look almost identical to the
+  first test days. A gap stops that similarity from flattering the score.
+- **Vault**: every decision you make while looking at a period (features,
+  hyperparameters, regime rules, cost settings) quietly fits to that period.
+  The only honest test is one you look at once, at the end.
+  `validation.dev_data()` removes the vault, and `make_folds()` raises an
+  error if a fold would test inside it.
 
 ### 3b. Ridge regression
 
-Linear regression plus a penalty on big coefficients (`alpha`). Financial
-data is mostly noise; the penalty stops the model from betting heavily on
-any one feature. The script prints the last model's coefficients. Read
-them like this: a negative weight on `f_ret_5d` means "last week's losers
-tend to win next week" (reversal).
+Linear regression plus a penalty on big coefficients (`alpha`). The script
+prints the last fold's coefficients. A negative weight on `f_ret_5d` means
+"last week's losers tend to win next week" (reversal).
 
-### 3c. The metrics (memorize these for interviews)
+### 3c. Signal metrics
 
 | Metric | Meaning | What "good" looks like |
 |---|---|---|
-| **IC** | correlation between prediction and realized return, across stocks, each day | 0.02 to 0.05 average is a real signal |
-| **Rank IC** | same with ranks (Spearman); robust to outliers | what desks usually quote |
+| **IC / Rank IC** | correlation between prediction and realized residual return, across stocks, each day | 0.02 to 0.05 average |
 | **ICIR** | mean(IC) / std(IC): how *consistent* the signal is | higher = steadier |
-| **t-stat** | computed on every 5th day only, because overlapping 5-day labels make daily ICs non-independent | above 2 |
-| **Deciles** | average return of 10 buckets sorted by prediction | a clean staircase from 1 to 10 |
-| **Long-short Sharpe (gross)** | top 10% minus bottom 10%, rebalanced weekly, **no costs yet** | treat as optimistic until Step 7 |
+| **t-stat** | on every 5th day only, because overlapping labels make daily ICs dependent | above 2 |
+| **Deciles** | average return of 10 buckets sorted by prediction | a staircase from 1 to 10 |
 
-The script also scores two one-line signals, **momentum only** and
-**reversal only**. If the Ridge model can't beat those, it isn't adding
-value. Always compare against a simple baseline.
+### 3d. The long-short portfolio: beta neutrality and costs
 
-**Check yourself after running:**
-1. Is the decile chart (`outputs/step3_deciles.png`) roughly monotonic?
-2. Is Rank IC positive in most years (`outputs/step3_ic_by_year.csv`)? Which
-   years are weak, and what happened in the market then?
-3. Which coefficients are largest? Do their signs match the intuition in the
-   feature table?
+Every 5 days: long the top 10%, short the bottom 10%, hold 5 days.
 
-### Small exercises before Part 2
-- Change `HORIZON` in `config.py` to 1 and 21. How does IC change? (This
-  is called **IC decay**.)
-- Try Ridge `alpha` = 0.1, 10, 100. Does out-of-sample IC change much?
-- Remove YESBANK and IDEA. Do results get better? Why does that worry you?
+- **Raw** version: equal rupees long and short (dollar neutral).
+- **Beta-neutral** version: weights projected so that `sum(w) = 0` AND
+  `sum(w x beta) = 0`:
+  `w = w_raw - B (B'B)^-1 B' w_raw` with `B = [1, beta]`.
+  Without this, a model that likes low-beta stocks is secretly short the
+  market. That is exactly what happened to our Ridge (see `RESULTS_LOG.md`).
+- **Turnover** = sum of |w_new - w_old|. **Cost** = turnover x 15 bps.
+  The script also prints net Sharpe at 0-30 bps and the **break-even cost**,
+  the cost at which the strategy stops making money.
+
+**Read `RESULTS_LOG.md` after running.** It records every result so far,
+including the ones that went wrong and why.
 
 ---
 
 ## Notes on what was tested
 
-The code was run end to end on synthetic price data with a known reversal
-effect planted in it; the pipeline found it (Rank IC ~0.02, clean decile
-staircase). It has **not yet been run against live Yahoo data**, so if a
-ticker fails to download in Step 1, the script skips it and prints the name.
-A few symbols change after mergers or demergers; just remove or rename those
-in `config.py`.
+Everything here has been run end to end on live Yahoo Finance data
+(183 candidates, 2010 to Dec 2026). Results are in `RESULTS_LOG.md`.
+If a ticker fails to download, Step 1 skips it and records it in
+`data/download_failures.csv`.
