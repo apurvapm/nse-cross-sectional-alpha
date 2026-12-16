@@ -166,7 +166,24 @@ VIX_TICKER = "^INDIAVIX"     # India VIX (market fear gauge, used for regimes la
 # Research settings
 # ----------------------------------------------------------------------------
 HORIZON = 5                  # we predict the next 5 trading days (about 1 week)
-BETA_WINDOW = 60             # days used to estimate each stock's beta to NIFTY
+BETA_WINDOW = 60             # short-window beta, used as a model feature
+
+# Beta used for HEDGING and for the market-neutral label. A 60-day beta is
+# noisy: measured on 2011-2023, a stock's next-60-day beta moves only 0.55
+# for every 1.0 of its estimated 60-day beta (the rest is estimation noise),
+# so hedging with it over-hedges. A 252-day beta is steadier (slope 0.80),
+# and shrinking it toward the market average of 1.0 removes the rest of the
+# bias:   beta_hedge = BETA_SHRINK x beta_252d + (1 - BETA_SHRINK) x 1.0
+# This is the same idea as the well-known Blume adjustment (0.67 / 0.33);
+# 0.80 is the slope we measured on our own development data.
+HEDGE_BETA_WINDOW = 252
+BETA_SHRINK = 0.80
+
+# Price floor on the price actually seen on the exchange (not split-adjusted).
+# NSE's tick size is ₹0.05, so a one-tick spread is 25 bps at ₹20 but 0.3 bps
+# at ₹1,500. Very cheap stocks are also where retail-driven spikes and
+# circuit limits live (IDEA, YESBANK, SUZLON, RCOM, UNITECH at their lows).
+PRICE_FLOOR = 20
 MIN_HISTORY_DAYS = 252       # a stock needs 1 year of history before we use it
 MIN_MEDIAN_TURNOVER = 10e7   # ₹10 crore median daily traded value (1 crore = 1e7)
 

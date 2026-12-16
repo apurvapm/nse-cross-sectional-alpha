@@ -257,6 +257,19 @@ Every 5 days: long the top 10%, short the bottom 10%, hold 5 days.
   The script also prints net Sharpe at 0-30 bps and the **break-even cost**,
   the cost at which the strategy stops making money.
 
+### 3e. Neutralization (what turned the baseline around)
+
+- The label is `alpha_ret`: the 5-day return minus a shrunk 1-year beta x
+  NIFTY, minus the stock's sector average that week.
+- Every feature is neutralized against beta, size and sector on each date
+  (`neutralize()` in the feature script). Beta and size are risks to hedge,
+  not inputs to bet on.
+- Stocks with a screen price below ₹20 are excluded (tick size makes them
+  expensive to trade).
+- `experiments/ablation_neutralization.py` switches each fix on one at a
+  time. Feature neutralization takes the hedged Ridge from a gross Sharpe of
+  0.55 to 1.39 while its IC barely moves.
+
 **Read `RESULTS_LOG.md` after running.** It records every result so far,
 including the ones that went wrong and why.
 

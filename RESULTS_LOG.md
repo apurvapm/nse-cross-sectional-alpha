@@ -77,3 +77,66 @@ replacing the whole book is 4.0. Ridge replaces about half of it every week.)
    is "where the beta estimate is wrong", which is market exposure, not alpha.
    With a shrunk beta (0.67 x beta + 0.33) the same hedge earns 19.5 bps/wk
    with realized beta 0.18. Stage 2b fixes the label and the features.
+
+---
+
+## Entry 3: Stage 2b — shrunk beta, sector-neutral label, feature neutralization, price floor
+
+Changes (all on the same dev folds, 2016-2023, 15 bps):
+
+- **Hedge beta**: 252-day beta shrunk toward 1 (0.8 x beta + 0.2). Measured on
+  2011-2023: next-60-day beta moves 0.55 per 1.0 of 60-day beta, 0.68 for a
+  126-day beta, 0.80 for a 252-day beta. The 0.8 shrink makes the estimate
+  unbiased.
+- **Label**: `alpha_ret` = 5-day return minus hedge beta x NIFTY, minus the
+  stock's sector average that week. The model trains on its rank.
+- **Features**: on each date, every feature is regressed on beta, size
+  (log turnover) and sector dummies, and only the residual is kept (then
+  re-ranked). Beta and size are no longer model inputs. Average daily
+  correlation with beta drops from 0.47 to 0.04 for 20-day vol, and from
+  -0.32 to -0.02 for distance from the 52-week high.
+- **Price floor**: screen price (split history undone) of at least ₹20.
+  Removes 2.4% of universe rows, mostly IDEA, ADANIPOWER before its 2025
+  split, GMR, SUZLON, YESBANK and UNITECH at their lows. (A floor on Yahoo's
+  split-adjusted price would have wrongly dropped TATASTEEL before its 2022
+  1:10 split.)
+
+| Signal | Rank IC | t-stat | Portfolio | Gross Sharpe | Net Sharpe | Turnover | Realized beta | Break-even |
+|---|---|---|---|---|---|---|---|---|
+| Ridge | 0.039 | 5.97 | dollar neutral | 1.51 | 0.07 | 3.01 | -0.02 | 16 bps |
+| Ridge | 0.039 | 5.97 | beta neutral | 1.48 | -0.07 | 2.97 | 0.01 | 14 bps |
+| Ridge | 0.039 | 5.97 | beta + sector neutral | 1.40 | -0.41 | 2.89 | 0.01 | 12 bps |
+| Momentum 12-1 | 0.021 | 2.32 | beta + sector neutral | 0.43 | -0.00 | 0.98 | -0.01 | 15 bps |
+| Reversal 5d | 0.032 | 4.11 | beta neutral | 0.95 | -0.79 | 3.45 | 0.13 | 8 bps |
+
+### Ablation: which fix mattered? (`experiments/ablation_neutralization.py`)
+
+All rows use the shrunk beta and the price floor; Ridge; beta-neutral L/S.
+
+| Variant | Rank IC | Gross Sharpe | Net Sharpe | Turnover | Realized beta |
+|---|---|---|---|---|---|
+| A. raw ranks + beta/size as inputs, market-only label | 0.040 | 0.55 | -0.65 | 1.91 | 0.11 |
+| B. raw ranks, no beta/size inputs | 0.037 | 0.55 | -0.55 | 2.25 | 0.14 |
+| C. raw ranks, market + sector label | 0.041 | 0.55 | -0.89 | 2.59 | 0.06 |
+| D. neutralized features, market-only label | 0.038 | 1.39 | -0.17 | 2.99 | 0.02 |
+| E. neutralized features, market + sector label | 0.039 | 1.48 | -0.07 | 2.97 | 0.01 |
+
+**Findings**
+1. **Feature neutralization is the fix.** Rank IC barely moves (0.037-0.041
+   in every variant) but gross Sharpe goes from 0.55 to 1.39. IC is measured
+   over the whole cross-section; a hedged portfolio only earns the part of
+   the signal that survives hedging. Before neutralization, most of the
+   signal's strength was in its beta and size tilt, which the hedge removed.
+   After it, the signal is built from stock-specific information only.
+2. Shrunk beta + price floor took the Entry 2 baseline from 0.38 to 0.55
+   gross (row A), and realized beta is now ~0.01 instead of 0.09.
+3. Removing the sector move from the label adds a little (1.39 to 1.48).
+4. **Costs are now the whole story.** Gross Sharpe 1.48 but the book turns
+   over 2.97 per week (about 75% of it), so the break-even cost is 14 bps,
+   right at our 15 bps estimate. The signal leans on short-term reversal
+   (largest Ridge weight: 5-day return, -0.054), which is fast and expensive
+   to trade. Turnover control (signal smoothing, no-trade band, optimizer
+   turnover penalty) is the next lever, not a better model.
+5. Reversal flipped from a losing L/S (Entry 2) to gross Sharpe 0.95. The
+   distressed penny names that kept falling are gone (price floor), and its
+   beta/sector tilts are hedged.

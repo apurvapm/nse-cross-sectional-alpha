@@ -48,6 +48,23 @@ def download_one(yahoo_symbol: str) -> pd.DataFrame:
     return df[["open", "high", "low", "close", "volume"]]
 
 
+def split_factor(yahoo_symbol: str, dates: pd.DatetimeIndex) -> pd.Series:
+    """
+    How many times the share count has been multiplied by splits/bonuses
+    AFTER each date. Yahoo's prices are split-adjusted (a 1:10 split divides
+    all older prices by 10), so
+        price actually seen on the screen that day = adjusted close x factor.
+    We need that "screen price" for the price floor: a ₹15 stock has a
+    one-tick spread (₹0.05) of 33 bps, a ₹1,500 stock 0.3 bps.
+    """
+    splits = yf.Ticker(yahoo_symbol).splits
+    factor = pd.Series(1.0, index=dates)
+    for when, ratio in splits.items():
+        when = pd.Timestamp(when).tz_localize(None).normalize()
+        factor[dates < when] *= ratio
+    return factor
+
+
 def download_universe() -> pd.DataFrame:
     """Loop over all stocks, download each, and stack them into one long table."""
     frames = []
@@ -67,6 +84,11 @@ def download_universe() -> pd.DataFrame:
             failed.append(symbol)
             continue
         df["ticker"] = symbol
+        try:
+            df["screen_close"] = df["close"] * split_factor(yahoo_symbol, df.index)
+        except Exception as err:
+            print(f"  ! {symbol}: could not get split history ({err})")
+            df["screen_close"] = df["close"]
         frames.append(df.reset_index())
         print(f"[{i:3d}/{len(config.CANDIDATES)}] {symbol:12s} {len(df):5d} rows "
               f"from {df.index.min().date()}")

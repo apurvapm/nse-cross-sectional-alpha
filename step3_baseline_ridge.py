@@ -60,9 +60,8 @@ def evaluate(preds: pd.DataFrame, signals: list[str]):
     for s in signals:
         ic = bt.daily_ic(preds, s)
         yearly[s] = ic["rank_ic"].groupby(ic.index.year).mean()
-        for neutral in (False, True):
-            port = bt.long_short_backtest(preds, s, beta_neutral=neutral)
-            kind = "beta-neutral" if neutral else "raw"
+        for kind in ("none", "beta", "beta+sector"):
+            port = bt.long_short_backtest(preds, s, neutral=kind)
             row = {"signal": s, "portfolio": kind}
             row.update(bt.ic_summary(ic))
             row.update(bt.portfolio_summary(port))
@@ -129,7 +128,7 @@ if __name__ == "__main__":
 
     fig, ax = plt.subplots(figsize=(9, 4.5))
     for label, net in curves.items():
-        style = "-" if "beta-neutral" in label else ":"
+        style = {"none": ":", "beta": "--", "beta+sector": "-"}[label.split(" | ")[1]]
         ax.plot(net.index, net.cumsum(), style,
                 label=f"{label} (net Sharpe {bt.sharpe(net):.2f})")
     ax.axhline(0, color="grey", lw=0.8)

@@ -129,8 +129,57 @@ def add_beta_and_residual(df: pd.DataFrame, market: pd.DataFrame) -> pd.DataFram
         return cov / var
 
     df["beta_60d"] = df.groupby("ticker", group_keys=False).apply(rolling_beta)
-    df["resid_ret"] = df["fwd_ret"] - df["beta_60d"] * df["mkt_fwd_ret"]
+
+    # The hedge beta: 1-year window, shrunk toward 1.0 (see config.BETA_SHRINK).
+    def hedge_beta(g):
+        w = config.HEDGE_BETA_WINDOW
+        min_obs = int(w * 0.5)   # new listings get a beta after ~6 months
+        cov = g["ret_1d"].rolling(w, min_periods=min_obs).cov(g["mkt_ret_1d"])
+        var = g["mkt_ret_1d"].rolling(w, min_periods=min_obs).var()
+        return config.BETA_SHRINK * (cov / var) + (1 - config.BETA_SHRINK) * 1.0
+
+    df["beta_hedge"] = df.groupby("ticker", group_keys=False).apply(hedge_beta)
+    df["resid_ret"] = df["fwd_ret"] - df["beta_hedge"] * df["mkt_fwd_ret"]
     return df
+
+
+def sector_demean(values: pd.Series, df: pd.DataFrame) -> pd.Series:
+    """
+    Subtract the average of the stock's sector on the same date.
+
+    After removing the market, a stock's residual return still contains its
+    sector's move: when crude oil jumps, every oil marketer moves together.
+    A stock-picking model should be rewarded for picking the best bank among
+    banks, not for "banks had a good week", which is a sector bet.
+    """
+    return values - values.groupby([df["date"], df["sector"]]).transform("mean")
+
+
+def neutralize(df: pd.DataFrame, cols: list[str], against: list[str]) -> pd.DataFrame:
+    """
+    Feature neutralization: on each date, regress every feature (across
+    stocks) on the risk exposures `against` plus sector dummies, and keep the
+    residual, i.e. the part of the feature that beta, size and sector
+    cannot explain.
+
+    Why: our first Ridge model quietly learned "buy low beta, sell high beta"
+    because volatility, illiquidity and some momentum features are correlated
+    with beta. After neutralization every input has zero correlation with beta,
+    size and sector on every date, so no model can rebuild that hidden bet.
+
+    The residuals are re-ranked to [-0.5, 0.5] so every feature keeps the same
+    scale as before.
+    """
+    out = pd.DataFrame(index=df.index, columns=cols, dtype=float)
+    sectors = pd.get_dummies(df["sector"]).astype(float)
+    for date, idx in df.groupby("date").groups.items():
+        X = np.column_stack([sectors.loc[idx].values, df.loc[idx, against].values])
+        Y = df.loc[idx, cols].values
+        coef, *_ = np.linalg.lstsq(X, Y, rcond=None)
+        out.loc[idx, cols] = Y - X @ coef
+    for c in cols:
+        out[c] = cs_rank(out[c], df["date"])
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -158,11 +207,15 @@ def cs_rank(series: pd.Series, dates: pd.Series) -> pd.Series:
     return scaled - 0.5
 
 
+# Alpha features: what the models are allowed to use (after neutralization).
 FEATURES = [
     "ret_1d", "ret_5d", "ret_21d", "ret_63d", "ret_126d", "mom_12_1",
     "dist_52w_high", "vol_20d", "park_vol_20d", "amihud_20d", "volume_surge",
-    "log_turnover_20d", "overnight_5d", "intraday_5d", "beta_60d",
+    "overnight_5d", "intraday_5d",
 ]
+# Risk exposures: features are neutralized AGAINST these, and the models do
+# not get them as inputs. Beta and size are risks we want to hedge, not bets.
+RISKS = ["beta_hedge", "log_turnover_20d"]
 
 
 def build() -> pd.DataFrame:
@@ -171,39 +224,50 @@ def build() -> pd.DataFrame:
 
     # 2a: per-stock features (groupby ticker so windows never cross stocks)
     ts = prices.groupby("ticker", group_keys=False).apply(time_series_features)
-    df = pd.concat([prices[["date", "ticker", "sector", "close"]], ts], axis=1)
+    df = pd.concat([prices[["date", "ticker", "sector", "close", "screen_close"]], ts], axis=1)
 
     # 2b: beta + market-neutral label
     df = add_beta_and_residual(df, market)
 
-    # 2d: eligibility filter — decide which stocks are "in the game" each day.
-    # (i) The stock must be in the POINT-IN-TIME universe for that date
-    #     (step 1b: top 100 by past turnover, reselected monthly). This is our
-    #     defence against survivorship bias.
-    # (ii) Extra safety checks: 1 year of history and enough recent liquidity.
-    # We only rank among eligible stocks, otherwise illiquid names distort ranks.
+    # Eligibility filter: decide which stocks are "in the game" each day.
+    # (i) In the point-in-time universe for that date (top 100 by past
+    #     turnover, reselected monthly). Our defence against survivorship bias.
+    # (ii) 1 year of history, enough recent liquidity, a known hedge beta.
+    # (iii) Screen price of at least PRICE_FLOOR rupees.
+    # We only rank among eligible stocks, otherwise excluded names distort ranks.
     universe = pd.read_parquet(config.UNIVERSE_FILE)
     df = df.merge(universe, on=["date", "ticker"], how="inner")
     eligible = (df["history_days"] >= config.MIN_HISTORY_DAYS) & \
-               (df["turnover_med_20d"] >= config.MIN_MEDIAN_TURNOVER)
+               (df["turnover_med_20d"] >= config.MIN_MEDIAN_TURNOVER) & \
+               (df["screen_close"] >= config.PRICE_FLOOR) & \
+               df["beta_hedge"].notna()
+    print(f"Price floor removes {(df['screen_close'] < config.PRICE_FLOOR).mean():.1%} "
+          f"of universe rows")
     df = df[eligible].copy()
     print(f"Eligible rows: {len(df):,}  |  avg stocks per day: "
           f"{df.groupby('date').size().mean():.0f}")
 
-    # 2c: rank every feature across stocks on each date
+    # Rank every feature and risk across stocks on each date. The raw ranks
+    # are kept as x_* (useful to compare "before vs after neutralization").
+    for col in FEATURES + RISKS:
+        df[f"x_{col}"] = cs_rank(df[col], df["date"]).fillna(0.0)  # missing -> neutral 0
+
+    # Neutralize the alpha features against beta, size and sector -> f_*
+    neutral = neutralize(df, [f"x_{c}" for c in FEATURES], [f"x_{r}" for r in RISKS])
     for col in FEATURES:
-        df[f"f_{col}"] = cs_rank(df[col], df["date"])
-        # A missing feature (e.g. not enough history) gets the neutral value 0
-        df[f"f_{col}"] = df[f"f_{col}"].fillna(0.0)
+        df[f"f_{col}"] = neutral[f"x_{col}"].fillna(0.0)
 
-    # Training target: rank of the residual return. Ranking the target makes
-    # the model robust to a few crazy returns (e.g. a stock hitting circuits
-    # on news). We still EVALUATE against the real resid_ret.
-    df["y_rank"] = cs_rank(df["resid_ret"], df["date"])
+    # The label. resid_ret removes the market (with the shrunk 1-year beta);
+    # alpha_ret also removes the stock's sector move that week. We train on
+    # the rank of alpha_ret (robust to a few crazy returns, e.g. a stock
+    # hitting circuits on news) and evaluate IC against alpha_ret itself.
+    df["alpha_ret"] = sector_demean(df["resid_ret"], df)
+    df["y_rank"] = cs_rank(df["alpha_ret"], df["date"])
 
-    keep = ["date", "ticker", "sector", "close", "beta_60d", "turnover_med_20d",
-            "india_vix", "mkt_vol_20d", "fwd_ret", "mkt_fwd_ret", "resid_ret",
-            "y_rank"] + [f"f_{c}" for c in FEATURES]
+    keep = (["date", "ticker", "sector", "close", "screen_close", "beta_60d", "beta_hedge",
+             "turnover_med_20d", "india_vix", "mkt_vol_20d", "fwd_ret", "mkt_fwd_ret",
+             "resid_ret", "alpha_ret", "y_rank"]
+            + [f"x_{c}" for c in FEATURES + RISKS] + [f"f_{c}" for c in FEATURES])
     return df[keep].reset_index(drop=True)
 
 
@@ -217,4 +281,13 @@ if __name__ == "__main__":
     print("Ranked features should have mean ~0 and lie in [-0.5, 0.5]:")
     print(feats.filter(like="f_").describe().T[["mean", "min", "max"]].round(3))
     print("\nResidual return should have mean ~0 (market removed):")
-    print(feats[["fwd_ret", "resid_ret"]].describe().round(4))
+    print(feats[["fwd_ret", "resid_ret", "alpha_ret"]].describe().round(4))
+
+    # Check that neutralization worked: average daily correlation of each
+    # feature with beta, before (x_) and after (f_). After should be ~0.
+    def avg_corr(col):
+        return feats.groupby("date")[[col, "x_beta_hedge"]].corr().xs(col, level=1)["x_beta_hedge"].mean()
+    check = pd.DataFrame({c: {"corr with beta, before": avg_corr(f"x_{c}"),
+                              "corr with beta, after": avg_corr(f"f_{c}")} for c in FEATURES}).T
+    print("\nNeutralization check:")
+    print(check.round(3).to_string())

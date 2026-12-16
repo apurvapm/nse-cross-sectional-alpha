@@ -12,7 +12,7 @@ Two kinds of evaluation
    "Could you actually make money from it?"
 
 The portfolio part has one important twist: BETA NEUTRALITY (see
-`beta_neutral_weights`). Without it, a signal that likes low-beta stocks
+`neutral_weights`). Without it, a signal that likes low-beta stocks
 becomes a hidden bet against the market.
 """
 
@@ -27,7 +27,7 @@ PERIODS_PER_YEAR = 252 / config.HORIZON
 # ---------------------------------------------------------------------------
 # 1. Signal quality
 # ---------------------------------------------------------------------------
-def daily_ic(df: pd.DataFrame, signal: str, target: str = "resid_ret") -> pd.DataFrame:
+def daily_ic(df: pd.DataFrame, signal: str, target: str = "alpha_ret") -> pd.DataFrame:
     """
     Information Coefficient (IC) = on each date, the correlation between the
     signal and the returns that actually happened, across all stocks.
@@ -61,7 +61,7 @@ def ic_summary(ic: pd.DataFrame) -> dict:
     }
 
 
-def decile_returns(df: pd.DataFrame, signal: str, target: str = "resid_ret") -> pd.Series:
+def decile_returns(df: pd.DataFrame, signal: str, target: str = "alpha_ret") -> pd.Series:
     """
     Each date, sort stocks into 10 buckets by the signal (1 = lowest, 10 =
     highest) and average the realized return per bucket over all dates.
@@ -91,28 +91,35 @@ def decile_weights(g: pd.DataFrame, signal: str) -> pd.Series:
     return w
 
 
-def beta_neutral_weights(w_raw: pd.Series, beta: pd.Series) -> pd.Series:
+def neutral_weights(w_raw: pd.Series, beta: pd.Series,
+                    sector: pd.Series | None = None) -> pd.Series:
     """
-    Make a portfolio both dollar neutral (sum of weights = 0) AND beta
-    neutral (sum of weight x beta = 0), changing the raw weights as little as
-    possible.
+    Make a portfolio dollar neutral (sum of weights = 0) AND beta neutral
+    (sum of weight x beta = 0), and optionally sector neutral (weights in
+    every sector sum to 0), changing the raw weights as little as possible.
 
     Why: if the long side holds low-beta stocks and the short side high-beta
     stocks, the portfolio's beta is negative. In a rising market like India
     that loses money even when the stock picking is good.
 
-    How (linear algebra): stack the two constraints as columns of
-    B = [1, beta]. The closest weights to w_raw that satisfy B' w = 0 are the
+    How (linear algebra): stack the constraints as columns of a matrix B,
+    B = [1, beta] or [sector dummies, beta] (the dummies already add up to the
+    column of ones). The closest weights to w_raw with B' w = 0 are the
     projection of w_raw onto the null space of B':
         w = w_raw - B (B'B)^-1 B' w_raw
-    In words: subtract the part of w_raw that "looks like" the market. The
-    result holds small positions in every stock, which is fine.
-    Finally we rescale so the long side is +1 again (gross exposure 2).
+    In words: subtract the part of w_raw that "looks like" the market (or a
+    sector). The result holds small positions in many stocks, which is fine.
+    Finally rescale so the long side is +1 again (gross exposure 2).
     """
     b = beta.reindex(w_raw.index)
     b = b.fillna(b.median()).values
-    B = np.column_stack([np.ones(len(b)), b])
-    w = w_raw.values - B @ np.linalg.solve(B.T @ B, B.T @ w_raw.values)
+    if sector is None:
+        B = np.column_stack([np.ones(len(b)), b])
+    else:
+        dummies = pd.get_dummies(sector.reindex(w_raw.index)).astype(float).values
+        B = np.column_stack([dummies, b])
+    coef, *_ = np.linalg.lstsq(B, w_raw.values, rcond=None)
+    w = w_raw.values - B @ coef
     long_total = w[w > 0].sum()
     return pd.Series(w / long_total, index=w_raw.index)
 
@@ -120,11 +127,15 @@ def beta_neutral_weights(w_raw: pd.Series, beta: pd.Series) -> pd.Series:
 # ---------------------------------------------------------------------------
 # 3. Long-short backtest with turnover and rough costs
 # ---------------------------------------------------------------------------
-def long_short_backtest(df: pd.DataFrame, signal: str, beta_neutral: bool = True,
+def long_short_backtest(df: pd.DataFrame, signal: str, neutral: str = "beta",
                         cost_bps: float = config.ROUGH_COST_BPS) -> pd.DataFrame:
     """
     Every HORIZON trading days: build weights from the signal, hold them for
     HORIZON days, earn sum(w x fwd_ret), pay cost on what we traded.
+
+    neutral = "none"         dollar neutral only (plain decile long-short)
+              "beta"         + beta neutral (hedge beta = shrunk 1-year beta)
+              "beta+sector"  + every sector's weights sum to zero
 
     Returns one row per rebalance date with:
       gross     return before costs
@@ -132,7 +143,7 @@ def long_short_backtest(df: pd.DataFrame, signal: str, beta_neutral: bool = True
                 a full replacement of both sides = 4.0)
       cost      turnover x cost_bps / 10,000
       net       gross - cost
-      beta      ex-ante portfolio beta = sum(w x beta_60d), should be ~0
+      beta      ex-ante portfolio beta = sum(w x beta_hedge), ~0 when neutral
       mkt       NIFTY return over the same 5 days (to measure realized beta)
     """
     dates = np.sort(df["date"].unique())[::config.HORIZON]
@@ -140,9 +151,12 @@ def long_short_backtest(df: pd.DataFrame, signal: str, beta_neutral: bool = True
     rows, w_old = [], pd.Series(dtype=float)
     for date, g in d.groupby("date"):
         w = decile_weights(g, signal)
-        beta = pd.Series(g["beta_60d"].values, index=g["ticker"].values)
-        if beta_neutral:
-            w = beta_neutral_weights(w, beta)
+        beta = pd.Series(g["beta_hedge"].values, index=g["ticker"].values)
+        sector = pd.Series(g["sector"].values, index=g["ticker"].values)
+        if neutral == "beta":
+            w = neutral_weights(w, beta)
+        elif neutral == "beta+sector":
+            w = neutral_weights(w, beta, sector)
         fwd = pd.Series(g["fwd_ret"].values, index=g["ticker"].values).fillna(0.0)
         # Turnover: compare with last period's weights (stocks that left the
         # universe are sold, new ones bought). Ignores price drift: simple.
