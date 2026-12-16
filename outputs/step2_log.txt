@@ -1,0 +1,32 @@
+Eligible rows: 374,728  |  avg stocks per day: 96
+Saved 374,728 rows -> C:\Users\HP\Documents\CP\grad-boost-fin\data\features.parquet
+
+Date range: 2011-02-01 to 2026-12-15
+Ranked features should have mean ~0 and lie in [-0.5, 0.5]:
+                    mean  min  max
+f_ret_1d             0.0 -0.5  0.5
+f_ret_5d             0.0 -0.5  0.5
+f_ret_21d            0.0 -0.5  0.5
+f_ret_63d            0.0 -0.5  0.5
+f_ret_126d           0.0 -0.5  0.5
+f_mom_12_1           0.0 -0.5  0.5
+f_dist_52w_high      0.0 -0.5  0.5
+f_vol_20d            0.0 -0.5  0.5
+f_park_vol_20d      -0.0 -0.5  0.5
+f_amihud_20d         0.0 -0.5  0.5
+f_volume_surge       0.0 -0.5  0.5
+f_log_turnover_20d  -0.0 -0.5  0.5
+f_overnight_5d       0.0 -0.5  0.5
+f_intraday_5d        0.0 -0.5  0.5
+f_beta_60d          -0.0 -0.5  0.5
+
+Residual return should have mean ~0 (market removed):
+           fwd_ret    resid_ret
+count  374228.0000  374228.0000
+mean        0.0032       0.0008
+std         0.0509       0.0441
+min        -0.5574      -0.5822
+25%        -0.0238      -0.0225
+50%         0.0021      -0.0007
+75%         0.0291       0.0222
+max         1.7600       1.8707

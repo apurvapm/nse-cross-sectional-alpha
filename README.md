@@ -41,16 +41,18 @@ python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
-python step1_download_data.py    # ~2 minutes, needs internet
-python step2_build_features.py   # ~10 seconds
+python step1_download_data.py            # ~3 minutes, needs internet
+python step1b_point_in_time_universe.py  # ~10 seconds
+python step2_build_features.py           # ~10 seconds
 python step3_baseline_ridge.py   # ~30 seconds
 ```
 
 Files are organised like this:
 
 ```
-config.py                  every setting (dates, stock list, horizon, thresholds)
+config.py                  every setting (dates, candidate list, horizon, thresholds)
 step1_download_data.py     -> data/prices.parquet, data/market.parquet
+step1b_point_in_time_universe.py -> data/universe.parquet (who was tradable on each date)
 step2_build_features.py    -> data/features.parquet
 step3_baseline_ridge.py    -> outputs/ (predictions, IC table, 2 charts)
 ```
@@ -79,7 +81,7 @@ step3_baseline_ridge.py    -> outputs/ (predictions, IC table, 2 charts)
 
 ## Step 1: Data (`step1_download_data.py`)
 
-**What it does.** Loops over the ~95 stocks in `config.UNIVERSE`, downloads
+**What it does.** Loops over the ~180 stocks in `config.CANDIDATES`, downloads
 daily OHLCV from Yahoo Finance (`SYMBOL.NS`), cleans it, and stacks it into
 one "long" table: one row per (date, ticker). It also downloads NIFTY 50
 (`^NSEI`) as "the market" and India VIX for later.
@@ -92,11 +94,43 @@ one "long" table: one row per (date, ticker). It also downloads NIFTY 50
 2. **Cleaning rules** in `clean_prices()`: drop zero-volume days (no trading
    means no tradable price), drop impossible bars (high below close), and
    sort by ticker and date, since every rolling window depends on that order.
-3. **Survivorship bias** (read the warning in `config.py`): our list is
-   today's big companies. In 2015 nobody knew TRENT would 20x. Testing only on
-   winners inflates results. We include YESBANK and IDEA as fallen examples,
-   and we'll fix this properly in Step 9 with historical index membership.
+3. **Survivorship bias** (read the warning in `config.py`): a list of
+   today's big companies is a list of winners. In 2015 nobody knew TRENT would
+   20x. The candidate list is therefore broad (~180 names, including fallen
+   ones like RCOM, UNITECH, SUZLON, YESBANK), and Step 1b decides who was
+   tradable on each date using only past data.
    *Mentioning this unprompted in an interview is a strong signal.*
+4. **Demergers and bad ticks.** Yahoo adjusts for splits and dividends but
+   not reliably for demergers. Vedanta (Apr 2026) shows a fake -65% day,
+   Tata Motors (Oct 2025) -40%. `config.PRICE_FIXES` lists these, and
+   `apply_price_fixes()` rescales the history before each date so the fake
+   jump disappears. They were found by listing every one-day move above 30%
+   and checking the news for each. Dates where Yahoo has only one or two
+   stocks ("ghost" dates) are dropped too.
+
+---
+
+## Step 1b: Point-in-time universe (`step1b_point_in_time_universe.py`)
+
+**The rule.** On the first trading day of each month, rank every candidate
+by its median daily traded value (₹) over the previous ~3 months, and keep
+the top 100. That set is the universe until the next month. Because the
+rule only uses the past, a stock enters when it actually became big and
+leaves when it shrank.
+
+**What the output shows.** Only ~85 of today's ~125 yearly members were in
+the universe in 2016. Names like RCOM, UNITECH, SUNTV and TATACOMM were
+tradable then and are not now. That gap is the survivorship bias we removed.
+
+**What is still missing (say this in an interview).** Companies that were
+delisted after a merger or bankruptcy (HDFC Ltd, Ranbaxy, Cairn, IDFC,
+DHFL, ...) have no Yahoo history, so they are absent. They are listed in
+`config.DELISTED_NOT_AVAILABLE`. A paid data source or NSE bhavcopy archives
+would close this gap.
+
+**Why turnover, not market cap?** Free data has no historical share counts,
+so market cap isn't available point-in-time. Turnover is, and it is what
+matters for a strategy anyway: you can only trade what is liquid.
 
 **Check yourself:** open the data in a notebook and plot RELIANCE's close.
 Does 2020's COVID crash show up? Are there any sudden 50% jumps that look like
@@ -149,9 +183,15 @@ The training target `y_rank` is the rank of `resid_ret`.
 
 ### 2d. Eligibility filter
 
-A stock only enters the ranking on a date if it has 1 year of history and a
-20-day median turnover of at least ₹10 crore. You can't trade what you can't
-fill.
+A stock only enters the ranking on a date if it is in that date's
+point-in-time universe (Step 1b), has 1 year of history, and a 20-day median
+turnover of at least ₹10 crore. You can't trade what you can't fill.
+
+**A bug we fixed here.** Yahoo's NIFTY series is missing ~20 days on which
+stocks traded. One missing market day made every 60-day rolling beta NaN
+for the next 60 days, so ~25% of labels were silently missing in some
+years. NIFTY is now put on the stocks' calendar with the last close carried
+forward.
 
 **Check yourself:** the script prints the ranked features' min/max/mean (they
 should be -0.5 / 0.5 / ~0) and shows that `resid_ret` has a mean near 0

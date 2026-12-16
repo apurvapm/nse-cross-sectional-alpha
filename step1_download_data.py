@@ -1,5 +1,5 @@
 """
-STEP 1 — Download daily price data for our NSE stocks.
+STEP 1 — Download daily price data for every CANDIDATE stock.
 
 What this script produces
 -------------------------
@@ -52,24 +52,31 @@ def download_universe() -> pd.DataFrame:
     """Loop over all stocks, download each, and stack them into one long table."""
     frames = []
     failed = []
-    for i, symbol in enumerate(config.UNIVERSE, start=1):
+    for i, symbol in enumerate(config.CANDIDATES, start=1):
         yahoo_symbol = f"{symbol}.NS"
-        try:
-            df = download_one(yahoo_symbol)
-        except Exception as err:  # network hiccups, renamed tickers, etc.
-            print(f"  ! {symbol}: {err}")
-            df = pd.DataFrame()
+        df = pd.DataFrame()
+        for attempt in range(2):  # retry once: Yahoo sometimes drops a request
+            try:
+                df = download_one(yahoo_symbol)
+            except Exception as err:  # network hiccups, renamed tickers, etc.
+                print(f"  ! {symbol}: {err}")
+            if not df.empty:
+                break
+            time.sleep(2)
         if df.empty:
             failed.append(symbol)
             continue
         df["ticker"] = symbol
         frames.append(df.reset_index())
-        print(f"[{i:3d}/{len(config.UNIVERSE)}] {symbol:12s} {len(df):5d} rows "
+        print(f"[{i:3d}/{len(config.CANDIDATES)}] {symbol:12s} {len(df):5d} rows "
               f"from {df.index.min().date()}")
         time.sleep(0.3)  # be polite to Yahoo's servers
 
     if failed:
         print(f"\nCould not download {len(failed)} symbols: {failed}")
+    # Keep a record of what is missing (part of the survivorship story)
+    pd.Series(failed, name="ticker", dtype=str).to_csv(
+        config.DATA_DIR / "download_failures.csv", index=False)
     return pd.concat(frames, ignore_index=True)
 
 
@@ -91,20 +98,60 @@ def clean_prices(prices: pd.DataFrame) -> pd.DataFrame:
          (prices["low"] <= prices[["open", "close"]].min(axis=1) + 1e-6)
     prices = prices[ok]
 
-    # 4. One row per (date, ticker), sorted. Sorting matters: all our rolling
+    # 4. Drop today's row: if you run this while the market is open, Yahoo
+    #    returns a half-finished day (price and volume still changing).
+    prices = prices[prices["date"] < pd.Timestamp.today().normalize()]
+
+    # 5. Drop "ghost" dates where Yahoo has a row for only a handful of stocks
+    #    (e.g. 2025-03-18 has exactly one stock). A date where most of the
+    #    market is missing would give nonsense cross-sectional ranks.
+    count = prices.groupby("date")["ticker"].transform("count")
+    typical = prices.groupby("date")["ticker"].count().rolling(21, center=True, min_periods=1).median()
+    prices = prices[count >= 0.5 * prices["date"].map(typical)]
+
+    # 5b. One row per (date, ticker), sorted. Sorting matters: all our rolling
     #    windows assume rows are in time order within each ticker.
     prices = prices.drop_duplicates(["date", "ticker"]).sort_values(["ticker", "date"])
 
-    # 5. Turnover (traded value in rupees) = shares traded x price.
+    # 6. Remove fake jumps from demergers / bad data (see config.PRICE_FIXES).
+    prices = apply_price_fixes(prices)
+
+    # 7. Turnover (traded value in rupees) = shares traded x price.
     #    Used for liquidity filters: we only want stocks we can actually trade
     #    in size without moving the price.
     prices["turnover"] = prices["close"] * prices["volume"]
 
-    # 6. Attach the sector label from config.
-    prices["sector"] = prices["ticker"].map(config.UNIVERSE)
+    # 8. Attach the sector label from config.
+    prices["sector"] = prices["ticker"].map(config.CANDIDATES)
 
     print(f"Cleaning removed {n_before - len(prices)} of {n_before} rows")
     return prices.reset_index(drop=True)
+
+
+def apply_price_fixes(prices: pd.DataFrame) -> pd.DataFrame:
+    """
+    For each (ticker, date) in config.PRICE_FIXES, multiply every price
+    BEFORE that date by  close(date) / close(previous day).
+    After this the return on that date is 0 instead of a fake -60%, and all
+    other daily returns are unchanged (scaling a series doesn't change its
+    returns). This is exactly how a split adjustment works.
+    Volume is left alone; turnover is computed afterwards from the fixed close
+    (slightly understating old turnover, which is fine for ranking).
+    """
+    prices = prices.copy()
+    price_cols = ["open", "high", "low", "close"]
+    for (ticker, day), reason in config.PRICE_FIXES.items():
+        day = pd.Timestamp(day)
+        rows = prices[prices["ticker"] == ticker].sort_values("date")
+        before = rows[rows["date"] < day]
+        on_day = rows[rows["date"] == day]
+        if before.empty or on_day.empty:
+            print(f"  price fix skipped, {ticker} {day.date()} not in data")
+            continue
+        ratio = on_day["close"].iloc[0] / before["close"].iloc[-1]
+        prices.loc[before.index, price_cols] *= ratio
+        print(f"  price fix {ticker} {day.date()}: history x {ratio:.3f} ({reason})")
+    return prices
 
 
 def download_market() -> pd.DataFrame:
@@ -112,6 +159,7 @@ def download_market() -> pd.DataFrame:
     nifty = download_one(config.MARKET_TICKER)["close"].rename("nifty_close")
     vix = download_one(config.VIX_TICKER)["close"].rename("india_vix")
     market = pd.concat([nifty, vix], axis=1).dropna(subset=["nifty_close"])
+    market = market[market.index < pd.Timestamp.today().normalize()]  # drop half-finished today
     market["india_vix"] = market["india_vix"].ffill()  # VIX has a few missing days
     return market.reset_index()
 

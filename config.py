@@ -23,23 +23,37 @@ FEATURES_FILE = DATA_DIR / "features.parquet"   # written by step 2
 # ----------------------------------------------------------------------------
 # Dates
 # ----------------------------------------------------------------------------
-START_DATE = "2012-01-01"   # we need ~1 year of "warm-up" history for 252-day features
+# 2010 start: 1 year of warm-up for 252-day features, then enough years for
+# the walk-forward training windows before the first test year.
+START_DATE = "2010-01-01"
 END_DATE = None             # None = up to today
 
 # ----------------------------------------------------------------------------
-# Universe: which stocks we trade
+# Universe, part 1: the CANDIDATE list (who we download)
 # ----------------------------------------------------------------------------
 # Yahoo Finance uses the NSE symbol + ".NS" (e.g. RELIANCE -> RELIANCE.NS).
 #
-# WARNING: SURVIVORSHIP BIAS
-# This is a list of stocks that are big *today*. In 2015 you could not have
-# known that TRENT or BEL would become large caps. Testing only on today's
-# winners makes the backtest look better than reality. We deliberately include
-# a few fallen names (YESBANK, IDEA) as a reminder, and in a later step we will
-# replace this list with historical NIFTY index membership ("point-in-time").
+# SURVIVORSHIP BIAS, and how we handle it
+# A list of companies that are big *today* is a list of winners. In 2015 you
+# could not have known that TRENT or BEL would become large caps, so a
+# backtest that only trades today's large caps quietly "knows the future".
+#
+# Our fix has two parts:
+#  1. This candidate list is deliberately BROAD (~170 names): today's large
+#     caps, plus companies that WERE large or popular earlier and later shrank
+#     or collapsed (YESBANK, RCOM, UNITECH, SUZLON, IDEA, GMR, Adani Power ...),
+#     plus mid caps that could have grown into the top 100.
+#  2. We never trade the whole list. step1b_point_in_time_universe.py picks,
+#     each month, the 100 most-traded stocks using ONLY past turnover. A stock
+#     enters the universe when it became big, and drops out when it shrank,
+#     exactly as a trader at that time would have seen it.
+#
+# What we still cannot fix with free data: companies that were DELISTED
+# (merged or went bust) have no history on Yahoo. See DELISTED_NOT_AVAILABLE
+# below. This is a known, documented limitation.
 #
 # The sector tag is used later for sector-neutral portfolios.
-UNIVERSE = {
+CANDIDATES = {
     # Banks & financials
     "HDFCBANK": "Financials", "ICICIBANK": "Financials", "KOTAKBANK": "Financials",
     "AXISBANK": "Financials", "SBIN": "Financials", "INDUSINDBK": "Financials",
@@ -48,40 +62,102 @@ UNIVERSE = {
     "CHOLAFIN": "Financials", "SHRIRAMFIN": "Financials", "MUTHOOTFIN": "Financials",
     "HDFCLIFE": "Financials", "SBILIFE": "Financials", "ICICIPRULI": "Financials",
     "ICICIGI": "Financials", "PFC": "Financials", "RECLTD": "Financials",
+    "IDFCFIRSTB": "Financials", "BANDHANBNK": "Financials", "FEDERALBNK": "Financials",
+    "AUBANK": "Financials", "RBLBANK": "Financials", "IDBI": "Financials",
+    "BANKINDIA": "Financials", "UNIONBANK": "Financials", "IOB": "Financials",
+    "LICHSGFIN": "Financials", "SAMMAANCAP": "Financials", "MANAPPURAM": "Financials",
+    "LTF": "Financials", "M&MFIN": "Financials", "BAJAJHLDNG": "Financials",
+    "HDFCAMC": "Financials", "SBICARD": "Financials", "MFSL": "Financials",
+    "IRFC": "Financials", "JIOFIN": "Financials", "LICI": "Financials",
+    "PAYTM": "Financials", "POLICYBZR": "Financials",
     # IT
     "TCS": "IT", "INFY": "IT", "WIPRO": "IT", "HCLTECH": "IT", "TECHM": "IT",
-    "LTIM": "IT", "PERSISTENT": "IT", "COFORGE": "IT", "MPHASIS": "IT",
+    "LTM": "IT",  # LTIMindtree (Yahoo symbol LTM)
+    "PERSISTENT": "IT", "COFORGE": "IT", "MPHASIS": "IT",
+    "OFSS": "IT", "TATAELXSI": "IT", "NAUKRI": "IT", "TATACOMM": "Telecom",
     # Energy, oil & gas, power
     "RELIANCE": "Energy", "ONGC": "Energy", "BPCL": "Energy", "IOC": "Energy",
-    "GAIL": "Energy", "COALINDIA": "Energy", "NTPC": "Energy", "POWERGRID": "Energy",
-    "TATAPOWER": "Energy", "ADANIENT": "Energy", "ADANIPORTS": "Industrials",
-    # Autos
+    "HINDPETRO": "Energy", "GAIL": "Energy", "PETRONET": "Energy", "IGL": "Energy",
+    "COALINDIA": "Energy", "NTPC": "Energy", "POWERGRID": "Energy", "NHPC": "Energy",
+    "TATAPOWER": "Energy", "ADANIPOWER": "Energy", "ADANIGREEN": "Energy",
+    "ADANIENSOL": "Energy", "TORNTPOWER": "Energy", "JSWENERGY": "Energy",
+    "CESC": "Energy", "SUZLON": "Energy", "ADANIENT": "Energy",
+    # Autos & auto parts
     "MARUTI": "Auto", "M&M": "Auto", "BAJAJ-AUTO": "Auto", "HEROMOTOCO": "Auto",
     "EICHERMOT": "Auto", "TVSMOTOR": "Auto", "ASHOKLEY": "Auto", "BOSCHLTD": "Auto",
+    "TMPV": "Auto",  # Tata Motors (renamed TMPV after the 2025 demerger)
+    "MOTHERSON": "Auto", "BHARATFORG": "Auto", "APOLLOTYRE": "Auto", "MRF": "Auto",
+    "EXIDEIND": "Auto", "BALKRISIND": "Auto", "ESCORTS": "Auto", "TIINDIA": "Auto",
     # FMCG / consumer staples
     "HINDUNILVR": "FMCG", "ITC": "FMCG", "NESTLEIND": "FMCG", "BRITANNIA": "FMCG",
     "DABUR": "FMCG", "MARICO": "FMCG", "GODREJCP": "FMCG", "COLPAL": "FMCG",
-    "TATACONSUM": "FMCG",
+    "TATACONSUM": "FMCG", "UNITDSPR": "FMCG", "UBL": "FMCG", "VBL": "FMCG",
     # Pharma & healthcare
     "SUNPHARMA": "Pharma", "DRREDDY": "Pharma", "CIPLA": "Pharma", "DIVISLAB": "Pharma",
     "LUPIN": "Pharma", "AUROPHARMA": "Pharma", "TORNTPHARM": "Pharma",
-    "APOLLOHOSP": "Pharma",
-    # Metals & mining
+    "APOLLOHOSP": "Pharma", "BIOCON": "Pharma", "GLENMARK": "Pharma",
+    "ZYDUSLIFE": "Pharma", "ALKEM": "Pharma", "IPCALAB": "Pharma",
+    "LAURUSLABS": "Pharma", "MANKIND": "Pharma",
+    # Metals, mining, chemicals
     "TATASTEEL": "Metals", "JSWSTEEL": "Metals", "HINDALCO": "Metals", "VEDL": "Metals",
-    "SAIL": "Metals", "NMDC": "Metals", "JINDALSTEL": "Metals",
-    # Cement, construction, real estate, capital goods
+    "SAIL": "Metals", "NMDC": "Metals", "JINDALSTEL": "Metals", "HINDZINC": "Metals",
+    "NATIONALUM": "Metals", "UPL": "Metals", "TATACHEM": "Metals", "SRF": "Metals",
+    "PIIND": "Metals", "AARTIIND": "Metals", "DEEPAKNTR": "Metals",
+    # Cement, construction, real estate, capital goods, infra
     "ULTRACEMCO": "Industrials", "GRASIM": "Industrials", "SHREECEM": "Industrials",
     "AMBUJACEM": "Industrials", "ACC": "Industrials", "LT": "Industrials",
-    "DLF": "Industrials", "GODREJPROP": "Industrials", "BEL": "Industrials",
-    "HAL": "Industrials",
+    "DLF": "Industrials", "GODREJPROP": "Industrials", "OBEROIRLTY": "Industrials",
+    "PRESTIGE": "Industrials", "LODHA": "Industrials", "UNITECH": "Industrials",
+    "BEL": "Industrials", "HAL": "Industrials", "BHEL": "Industrials",
+    "SIEMENS": "Industrials", "ABB": "Industrials", "CUMMINSIND": "Industrials",
+    "ADANIPORTS": "Industrials", "CONCOR": "Industrials", "GMRAIRPORT": "Industrials",
+    "RVNL": "Industrials", "MAZDOCK": "Industrials", "POLYCAB": "Industrials",
     # Consumer discretionary
     "TITAN": "Consumer", "ASIANPAINT": "Consumer", "PIDILITIND": "Consumer",
     "BERGEPAINT": "Consumer", "HAVELLS": "Consumer", "VOLTAS": "Consumer",
     "PAGEIND": "Consumer", "TRENT": "Consumer", "DMART": "Consumer",
-    "INDIGO": "Consumer", "IRCTC": "Consumer",
+    "INDIGO": "Consumer", "IRCTC": "Consumer", "JUBLFOOD": "Consumer",
+    "INDHOTEL": "Consumer", "DIXON": "Consumer", "ETERNAL": "Consumer",
+    "NYKAA": "Consumer", "ZEEL": "Consumer", "SUNTV": "Consumer",
     # Telecom
-    "BHARTIARTL": "Telecom", "IDEA": "Telecom",
+    "BHARTIARTL": "Telecom", "IDEA": "Telecom", "INDUSTOWER": "Telecom",
+    "RCOM": "Telecom",
 }
+
+# Former large caps that Yahoo no longer has (delisted after a merger or
+# bankruptcy). We cannot download them, so the backtest misses them. Listed
+# here so the limitation is explicit, and so you can name it in an interview.
+DELISTED_NOT_AVAILABLE = {
+    "HDFC": "merged into HDFCBANK, Jul 2023",
+    "RANBAXY": "merged into SUNPHARMA, 2015",
+    "CAIRN": "merged into VEDL, 2017",
+    "IDFC": "merged into IDFCFIRSTB, 2024",
+    "DHFL": "bankrupt, delisted 2021",
+    "JPASSOCIAT": "insolvency, no Yahoo history",
+    "INFRATEL": "merged into INDUSTOWER, 2020",
+    "MINDTREE": "merged into LTIMindtree (LTM), 2022",
+}
+
+# Known one-day price jumps in Yahoo's data that are NOT real returns.
+# Yahoo adjusts prices for splits and dividends, but often NOT for demergers
+# (a company spins off a division, the parent's price drops, but shareholders
+# receive the new company's shares, so nobody lost money). Left in, these
+# show up as fake -40% to -65% "returns" and poison both features and labels.
+# step1 rescales the history BEFORE each date so the jump disappears.
+# Found by listing every one-day move above 30% and checking the news.
+PRICE_FIXES = {
+    ("ADANIENT", "2015-06-03"): "demerger of Adani Ports/Power/Transmission",
+    ("TMPV", "2025-10-14"): "Tata Motors demerger of the commercial vehicle business",
+    ("VEDL", "2026-04-30"): "Vedanta demerger into 5 companies (ex-date)",
+    ("TRENT", "2026-01-01"): "Yahoo data error: -33% on a normal-volume holiday, no news",
+}
+
+# ----------------------------------------------------------------------------
+# Universe, part 2: point-in-time selection (step1b)
+# ----------------------------------------------------------------------------
+UNIVERSE_SIZE = 100          # trade the 100 most-liquid candidates each month
+UNIVERSE_LOOKBACK = 63       # liquidity = median daily turnover over ~3 months
+UNIVERSE_FILE = DATA_DIR / "universe.parquet"   # written by step 1b
 
 MARKET_TICKER = "^NSEI"      # NIFTY 50 index (our "market")
 VIX_TICKER = "^INDIAVIX"     # India VIX (market fear gauge, used for regimes later)

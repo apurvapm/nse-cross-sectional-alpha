@@ -104,7 +104,14 @@ def add_beta_and_residual(df: pd.DataFrame, market: pd.DataFrame) -> pd.DataFram
         resid_ret = fwd_ret - beta x (NIFTY's next-5-day return)
     and predict resid_ret instead. This is the "market-neutral" return.
     """
-    m = market.sort_values("date").copy()
+    # Yahoo's NIFTY series is missing ~20 days on which stocks did trade.
+    # A single missing market day would make every 60-day rolling beta NaN for
+    # the next 60 days. So we put NIFTY on the stocks' trading calendar and
+    # carry the last known close forward over the gaps.
+    calendar = pd.DatetimeIndex(sorted(df["date"].unique()), name="date")
+    m = (market.set_index("date").sort_index()
+         .reindex(calendar.union(market["date"])).ffill()
+         .rename_axis("date").reset_index())
     m["mkt_ret_1d"] = m["nifty_close"].pct_change()
     m["mkt_fwd_ret"] = m["nifty_close"].shift(-config.HORIZON) / m["nifty_close"] - 1
     # Market regime info for later steps (known at close t, so no look-ahead)
@@ -115,8 +122,10 @@ def add_beta_and_residual(df: pd.DataFrame, market: pd.DataFrame) -> pd.DataFram
     # Rolling beta per stock = cov(stock, market) / var(market) over 60 days,
     # using only past data.
     def rolling_beta(g):
-        cov = g["ret_1d"].rolling(config.BETA_WINDOW).cov(g["mkt_ret_1d"])
-        var = g["mkt_ret_1d"].rolling(config.BETA_WINDOW).var()
+        # min_periods: still compute beta if a few days in the window are missing
+        min_obs = int(config.BETA_WINDOW * 0.75)
+        cov = g["ret_1d"].rolling(config.BETA_WINDOW, min_periods=min_obs).cov(g["mkt_ret_1d"])
+        var = g["mkt_ret_1d"].rolling(config.BETA_WINDOW, min_periods=min_obs).var()
         return cov / var
 
     df["beta_60d"] = df.groupby("ticker", group_keys=False).apply(rolling_beta)
@@ -168,7 +177,13 @@ def build() -> pd.DataFrame:
     df = add_beta_and_residual(df, market)
 
     # 2d: eligibility filter — decide which stocks are "in the game" each day.
-    # Only rank among eligible stocks, otherwise illiquid names distort ranks.
+    # (i) The stock must be in the POINT-IN-TIME universe for that date
+    #     (step 1b: top 100 by past turnover, reselected monthly). This is our
+    #     defence against survivorship bias.
+    # (ii) Extra safety checks: 1 year of history and enough recent liquidity.
+    # We only rank among eligible stocks, otherwise illiquid names distort ranks.
+    universe = pd.read_parquet(config.UNIVERSE_FILE)
+    df = df.merge(universe, on=["date", "ticker"], how="inner")
     eligible = (df["history_days"] >= config.MIN_HISTORY_DAYS) & \
                (df["turnover_med_20d"] >= config.MIN_MEDIAN_TURNOVER)
     df = df[eligible].copy()
